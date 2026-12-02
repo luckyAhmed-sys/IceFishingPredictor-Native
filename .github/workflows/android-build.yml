@@ -26,6 +26,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses > /dev/null || true
@@ -50,7 +52,7 @@ jobs:
           if [ ! -f "$PROJECT_DIR/settings.gradle" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
             echo "::error::The ZIP does not contain the expected Android Gradle project at IceFishingPredictor_Android/."
             echo "Extracted files:"
-            find extracted-project -maxdepth 4 -type f -print
+            find extracted-project -maxdepth 5 -type f -print
             exit 1
           fi
 
