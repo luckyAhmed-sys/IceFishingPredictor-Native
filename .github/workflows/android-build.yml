@@ -1,0 +1,73 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build debug APK from uploaded project ZIP
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Extract Android project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE="IceFishingPredictor_Fixed_Project.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::Expected project archive '$ZIP_FILE' was not found in the repository root."
+            exit 1
+          fi
+
+          unzip -q "$ZIP_FILE" -d extracted-project
+
+          PROJECT_DIR="extracted-project/IceFishingPredictor_Android"
+          if [ ! -f "$PROJECT_DIR/settings.gradle" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "::error::The ZIP does not contain the expected Android Gradle project at IceFishingPredictor_Android/."
+            echo "Extracted files:"
+            find extracted-project -maxdepth 4 -type f -print
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build debug APK
+        run: gradle -p "$PROJECT_DIR" --no-daemon clean assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ice-Fishing-Predictor-debug
+          path: extracted-project/IceFishingPredictor_Android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          
