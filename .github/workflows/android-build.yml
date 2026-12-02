@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - main
+      - auto-detection-development
+    paths:
+      - '.github/workflows/android-build.yml'
+      - 'IceFishingPredictor_Fixed_Project.zip'
+      - 'IceFishingPredictor_Complete_Android_Project-1.zip'
   workflow_dispatch:
 
 permissions:
@@ -11,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    name: Build debug APK from uploaded project ZIP
+    name: Build Ice Fishing Predictor APK
     runs-on: ubuntu-latest
 
     steps:
@@ -22,54 +27,60 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
+          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
 
       - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
+        run: yes | sdkmanager --licenses
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
-      - name: Extract Android project ZIP
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract and locate Android project
+        id: project
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_FILE="IceFishingPredictor_Fixed_Project.zip"
 
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "::error::Expected project archive '$ZIP_FILE' was not found in the repository root."
+          if [ -f "IceFishingPredictor_Fixed_Project.zip" ]; then
+            ARCHIVE="IceFishingPredictor_Fixed_Project.zip"
+          elif [ -f "IceFishingPredictor_Complete_Android_Project-1.zip" ]; then
+            ARCHIVE="IceFishingPredictor_Complete_Android_Project-1.zip"
+          else
+            echo "No supported project ZIP found in repository root."
             exit 1
           fi
 
-          unzip -q "$ZIP_FILE" -d extracted-project
+          mkdir -p extracted
+          unzip -q "$ARCHIVE" -d extracted
 
-          PROJECT_DIR="extracted-project/IceFishingPredictor_Android"
-          if [ ! -f "$PROJECT_DIR/settings.gradle" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
-            echo "::error::The ZIP does not contain the expected Android Gradle project at IceFishingPredictor_Android/."
-            echo "Extracted files:"
-            find extracted-project -maxdepth 5 -type f -print
+          PROJECT_DIR="$(find extracted -type f -name settings.gradle -print -quit | xargs -r dirname)"
+          if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "Android project structure is incomplete: app/build.gradle not found."
+            find extracted -maxdepth 5 -type f | sort | head -200
             exit 1
           fi
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Building project from: $PROJECT_DIR"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
-
-      - name: Build debug APK
-        run: gradle -p "$PROJECT_DIR" --no-daemon clean assembleDebug
+      - name: Run unit tests and build debug APK
+        run: |
+          cd "${{ steps.project.outputs.project_dir }}"
+          gradle --no-daemon clean testDebugUnitTest assembleDebug
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Ice-Fishing-Predictor-debug
-          path: extracted-project/IceFishingPredictor_Android/app/build/outputs/apk/debug/app-debug.apk
+          name: Ice-Fishing-Predictor-APK
+          path: ${{ steps.project.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           
