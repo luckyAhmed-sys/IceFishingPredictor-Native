@@ -5,11 +5,8 @@ on:
     branches:
       - main
     paths:
+      - '*.zip'
       - '.github/workflows/android-build.yml'
-      - 'IceFishingPredictor_Fixed_Project_KotlinConflictFixed.zip'
-      - 'IceFishingPredictor_Fixed_Project.zip'
-      - 'IceFishingPredictor_Complete_Android_Project-1.zip'
-
   workflow_dispatch:
 
 permissions:
@@ -17,14 +14,13 @@ permissions:
 
 jobs:
   build:
-    name: Build Ice Fishing Predictor APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -32,74 +28,88 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses
+      - name: Accept Android licenses
+        run: yes | sdkmanager --licenses || true
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Set up Gradle 8.9
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Extract and locate Android project
-        id: project
+      - name: Extract Android project
         shell: bash
         run: |
-          set -euo pipefail
+          set -e
 
-          if [ -f "IceFishingPredictor_Fixed_Project_KotlinConflictFixed.zip" ]; then
-            ARCHIVE="IceFishingPredictor_Fixed_Project_KotlinConflictFixed.zip"
-          elif [ -f "IceFishingPredictor_Fixed_Project.zip" ]; then
-            ARCHIVE="IceFishingPredictor_Fixed_Project.zip"
-          elif [ -f "IceFishingPredictor_Complete_Android_Project-1.zip" ]; then
-            ARCHIVE="IceFishingPredictor_Complete_Android_Project-1.zip"
-          else
-            echo "No supported project ZIP found in repository root."
-            find . -maxdepth 1 -type f -iname "*.zip" -print
+          ZIP_FILE=""
+
+          for file in \
+            "IceFishingPredictor_Fixed_Project_KotlinConflictFixed.zip" \
+            "IceFishingPredictor_Fixed_Project.zip" \
+            "IceFishingPredictor_Complete_Android_Project-1.zip"
+          do
+            if [ -f "$file" ]; then
+              ZIP_FILE="$file"
+              break
+            fi
+          done
+
+          if [ -z "$ZIP_FILE" ]; then
+            ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          fi
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: No project ZIP file found in repository root."
             exit 1
           fi
 
-          echo "Selected project archive: $ARCHIVE"
+          echo "Using project ZIP: $ZIP_FILE"
 
           mkdir -p extracted
-          unzip -q "$ARCHIVE" -d extracted
+          unzip -q "$ZIP_FILE" -d extracted
 
-          PROJECT_FILE="$(find extracted -type f -name settings.gradle -o -name settings.gradle.kts -print -quit)"
+          PROJECT_FILE="$(find extracted -type f -name settings.gradle -print -quit)"
 
           if [ -z "$PROJECT_FILE" ]; then
-            echo "Could not find settings.gradle or settings.gradle.kts."
-            find extracted -maxdepth 6 -type f | sort | head -200
+            PROJECT_FILE="$(find extracted -type f -name settings.gradle.kts -print -quit)"
+          fi
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: settings.gradle or settings.gradle.kts not found."
             exit 1
           fi
 
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
 
           if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "Android app build file not found in: $PROJECT_DIR"
-            find extracted -maxdepth 6 -type f | sort | head -200
+            echo "ERROR: app/build.gradle or app/build.gradle.kts not found."
             exit 1
           fi
 
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Building project from: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project found at: $PROJECT_DIR"
 
-      - name: Run unit tests and build debug APK
+      - name: Build Debug APK
+        shell: bash
         run: |
-          cd "${{ steps.project.outputs.project_dir }}"
-          gradle --no-daemon clean testDebugUnitTest assembleDebug
+          set -e
+          cd "$PROJECT_DIR"
 
-      - name: Upload debug APK
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon clean testDebugUnitTest assembleDebug
+          else
+            gradle --no-daemon clean testDebugUnitTest assembleDebug
+          fi
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Ice-Fishing-Predictor-APK
-          path: ${{ steps.project.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
+          name: IceFishingPredictor-APK
+          path: extracted/**/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-:::
-
-**Zaroori:** Code paste karte waqt indentation/spaces bilkul change nahi karna. Save karke mujhe bata dena. Phir main GitHub par saved file aur build run verify karunga—sirf code paste hone par APK successful hone ka claim nahi karunga.
