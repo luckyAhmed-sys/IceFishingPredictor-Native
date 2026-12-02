@@ -1,87 +1,94 @@
 name: Build Android APK
 
 on:
-  push:
-    branches:
-      - main
-      - auto-detection-development
-    paths:
-      - '.github/workflows/android-build.yml'
-      - 'IceFishingPredictor_Fixed_Project.zip'
-      - 'IceFishingPredictor_Complete_Android_Project-1.zip'
-  workflow_dispatch:
+push:
+branches:
+- main
+paths:
+- '.github/workflows/android-build.yml'
+- 'IceFishingPredictor_Fixed_Project_KotlinConflictFixed.zip'
+- 'IceFishingPredictor_Fixed_Project.zip'
+- 'IceFishingPredictor_Complete_Android_Project-1.zip'
+workflow_dispatch:
 
 permissions:
-  contents: read
+contents: read
 
 jobs:
-  build:
-    name: Build Ice Fishing Predictor APK
-    runs-on: ubuntu-latest
+build:
+name: Build Ice Fishing Predictor APK
+runs-on: ubuntu-latest
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+steps:
+  - name: Checkout repository
+    uses: actions/checkout@v4
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+  - name: Set up Java 17
+    uses: actions/setup-java@v4
+    with:
+      distribution: temurin
+      java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
+  - name: Set up Android SDK
+    uses: android-actions/setup-android@v3
+    with:
+      packages: platform-tools
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses
+  - name: Accept Android SDK licenses
+    run: yes | sdkmanager --licenses
 
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+  - name: Install Android SDK packages
+    run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
-      - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+  - name: Set up Gradle 8.9
+    uses: gradle/actions/setup-gradle@v4
+    with:
+      gradle-version: '8.9'
 
-      - name: Extract and locate Android project
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
+  - name: Extract and locate Android project
+    id: project
+    shell: bash
+    run: |
+      set -euo pipefail
 
-          if [ -f "IceFishingPredictor_Fixed_Project.zip" ]; then
-            ARCHIVE="IceFishingPredictor_Fixed_Project.zip"
-          elif [ -f "IceFishingPredictor_Complete_Android_Project-1.zip" ]; then
-            ARCHIVE="IceFishingPredictor_Complete_Android_Project-1.zip"
-          else
-            echo "No supported project ZIP found in repository root."
-            exit 1
-          fi
+      if [ -f "IceFishingPredictor_Fixed_Project_KotlinConflictFixed.zip" ]; then
+        ARCHIVE="IceFishingPredictor_Fixed_Project_KotlinConflictFixed.zip"
+      elif [ -f "IceFishingPredictor_Fixed_Project.zip" ]; then
+        ARCHIVE="IceFishingPredictor_Fixed_Project.zip"
+      elif [ -f "IceFishingPredictor_Complete_Android_Project-1.zip" ]; then
+        ARCHIVE="IceFishingPredictor_Complete_Android_Project-1.zip"
+      else
+        echo "No supported project ZIP found in repository root."
+        echo "Available ZIP files:"
+        find . -maxdepth 1 -type f -iname "*.zip" -print
+        exit 1
+      fi
 
-          mkdir -p extracted
-          unzip -q "$ARCHIVE" -d extracted
+      echo "Selected project archive: $ARCHIVE"
 
-          PROJECT_DIR="$(find extracted -type f -name settings.gradle -print -quit | xargs -r dirname)"
+      mkdir -p extracted
+      unzip -q "$ARCHIVE" -d extracted
 
-          if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
-            echo "Android project structure is incomplete: app/build.gradle not found."
-            find extracted -maxdepth 5 -type f | sort | head -200
-            exit 1
-          fi
+      PROJECT_DIR="$(find extracted -type f -name settings.gradle -print -quit | xargs -r dirname)"
 
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Building project from: $PROJECT_DIR"
+      if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+        echo "Android project structure is incomplete: app/build.gradle not found."
+        echo "Extracted files:"
+        find extracted -maxdepth 6 -type f | sort | head -200
+        exit 1
+      fi
 
-      - name: Run unit tests and build debug APK
-        run: |
-          cd "${{ steps.project.outputs.project_dir }}"
-          gradle --no-daemon clean testDebugUnitTest assembleDebug
+      echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+      echo "Building project from: $PROJECT_DIR"
 
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Ice-Fishing-Predictor-APK
-          path: ${{ steps.project.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+  - name: Run unit tests and build debug APK
+    run: |
+      cd "${{ steps.project.outputs.project_dir }}"
+      gradle --no-daemon clean testDebugUnitTest assembleDebug
+
+  - name: Upload debug APK
+    uses: actions/upload-artifact@v4
+    with:
+      name: Ice-Fishing-Predictor-APK
+      path: ${{ steps.project.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
+      if-no-files-found: error
