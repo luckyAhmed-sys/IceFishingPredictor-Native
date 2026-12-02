@@ -31,6 +31,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses
@@ -62,6 +64,7 @@ jobs:
           unzip -q "$ARCHIVE" -d extracted
 
           PROJECT_DIR="$(find extracted -type f -name settings.gradle -print -quit | xargs -r dirname)"
+
           if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
             echo "Android project structure is incomplete: app/build.gradle not found."
             find extracted -maxdepth 5 -type f | sort | head -200
@@ -82,4 +85,3 @@ jobs:
           name: Ice-Fishing-Predictor-APK
           path: ${{ steps.project.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          
