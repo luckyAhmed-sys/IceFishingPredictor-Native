@@ -9,6 +9,7 @@ paths:
 - 'IceFishingPredictor_Fixed_Project_KotlinConflictFixed.zip'
 - 'IceFishingPredictor_Fixed_Project.zip'
 - 'IceFishingPredictor_Complete_Android_Project-1.zip'
+
 workflow_dispatch:
 
 permissions:
@@ -59,7 +60,6 @@ steps:
         ARCHIVE="IceFishingPredictor_Complete_Android_Project-1.zip"
       else
         echo "No supported project ZIP found in repository root."
-        echo "Available ZIP files:"
         find . -maxdepth 1 -type f -iname "*.zip" -print
         exit 1
       fi
@@ -73,7 +73,6 @@ steps:
 
       if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
         echo "Android project structure is incomplete: app/build.gradle not found."
-        echo "Extracted files:"
         find extracted -maxdepth 6 -type f | sort | head -200
         exit 1
       fi
