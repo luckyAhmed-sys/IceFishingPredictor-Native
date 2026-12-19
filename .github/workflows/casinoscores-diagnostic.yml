@@ -1,7 +1,6 @@
 name: CasinoScores Endpoint Diagnostic
 
-on:
-workflow_dispatch:
+on: workflow_dispatch
 
 permissions:
 contents: read
@@ -37,37 +36,27 @@ steps:
 
       (async () => {
         const browser = await chromium.launch({headless:true});
-
         const page = await browser.newPage();
 
         page.on('request', req => {
           const url = req.url();
-
           if (/api|graphql|spin|round|result|history|casino|evolution/i.test(url)) {
             requests.push({
               method: req.method(),
               url,
               resourceType: req.resourceType()
             });
-
             console.log('REQUEST:', req.method(), url);
           }
         });
 
         page.on('response', async res => {
           const url = res.url();
-          const headers = res.headers();
-          const type = headers['content-type'] || '';
+          const type = res.headers()['content-type'] || '';
 
-          if (
-            /api|graphql|spin|round|result|history|casino|evolution/i.test(url)
-            || type.includes('json')
-          ) {
+          if (/api|graphql|spin|round|result|history|casino|evolution/i.test(url) || type.includes('json')) {
             let body = '';
-
-            try {
-              body = await res.text();
-            } catch {}
+            try { body = await res.text(); } catch {}
 
             responses.push({
               url,
@@ -80,10 +69,6 @@ steps:
           }
         });
 
-        page.on('pageerror', error => {
-          console.log('PAGE ERROR:', error.message);
-        });
-
         try {
           await page.goto(URL, {
             waitUntil: 'domcontentloaded',
@@ -91,33 +76,20 @@ steps:
           });
 
           console.log('Page opened:', await page.title());
-
           await page.waitForTimeout(60000);
 
           const scripts = await page.locator('script[src]')
             .evaluateAll(nodes => nodes.map(n => n.src));
 
-          fs.writeFileSync(
-            'diagnostic/scripts.json',
-            JSON.stringify(scripts, null, 2)
-          );
-
+          fs.writeFileSync('diagnostic/scripts.json', JSON.stringify(scripts, null, 2));
         } catch (error) {
           console.log('NAVIGATION ERROR:', error.message);
         }
 
-        fs.writeFileSync(
-          'diagnostic/requests.json',
-          JSON.stringify(requests, null, 2)
-        );
-
-        fs.writeFileSync(
-          'diagnostic/responses.json',
-          JSON.stringify(responses, null, 2)
-        );
+        fs.writeFileSync('diagnostic/requests.json', JSON.stringify(requests, null, 2));
+        fs.writeFileSync('diagnostic/responses.json', JSON.stringify(responses, null, 2));
 
         await browser.close();
-
       })().catch(error => {
         console.error(error);
         process.exit(1);
