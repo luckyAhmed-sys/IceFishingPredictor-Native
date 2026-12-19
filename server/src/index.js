@@ -8,7 +8,7 @@ const PORT = process.env.PORT || 3000;
 const DATABASE_URL = process.env.DATABASE_URL;
 
 if (!DATABASE_URL) {
-  console.error("DATABASE_URL environment variable is required.");
+  console.error("DATABASE_URL is missing");
   process.exit(1);
 }
 
@@ -16,11 +16,10 @@ const pool = new Pool({
   connectionString: DATABASE_URL,
   ssl: { rejectUnauthorized: false },
   max: 5,
-  idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 10000
 });
 
-const validCategories = [
+const categories = [
   "WHITE_LEAF",
   "GRAY_LEAF",
   "LIL_BLUES",
@@ -34,21 +33,20 @@ async function initializeDatabase() {
       id BIGSERIAL PRIMARY KEY,
       category TEXT NOT NULL,
       round_id TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      created_at TIMESTAMPTZ DEFAULT NOW()
     )
   `);
 }
 
+app.get("/", (req, res) => {
+  res.json({ service: "Ice Fishing Predictor API", status: "running" });
+});
+
 app.get("/health", async (req, res) => {
   try {
     await pool.query("SELECT 1");
-    res.json({
-      status: "ok",
-      database: "connected",
-      service: "icefishingpredictor-server"
-    });
+    res.json({ status: "ok", database: "connected" });
   } catch (error) {
-    console.error("Health check failed:", error.message);
     res.status(503).json({
       status: "error",
       database: "disconnected"
@@ -61,20 +59,94 @@ app.get("/api/latest", async (req, res) => {
     const result = await pool.query(
       "SELECT * FROM results ORDER BY id DESC LIMIT 1"
     );
-
     res.json({ result: result.rows[0] || null });
   } catch (error) {
-    console.error("Latest result error:", error.message);
-    res.status(500).json({
-      error: "Could not load latest result"
-    });
+    res.status(500).json({ error: error.message });
   }
 });
 
 app.get("/api/results", async (req, res) => {
   try {
-    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const parsedLimit = parseInt(req.query.limit, 10);
     const limit = Math.min(Math.max(parsedLimit || 50, 1), 200);
 
     const result = await pool.query(
-      "
+      "SELECT * FROM results ORDER BY id DESC LIMIT $1",
+      [limit]
+    );
+
+    res.json({
+      count: result.rowCount,
+      results: result.rows
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get("/api/stats", async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT category, COUNT(*)::int AS total
+      FROM results
+      GROUP BY category
+      ORDER BY total DESC
+    `);
+
+    const total = await pool.query(
+      "SELECT COUNT(*)::int AS total FROM results"
+    );
+
+    res.json({
+      totalResults: total.rows[0].total,
+      categories: result.rows
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/results", async (req, res) => {
+  try {
+    const category = String(req.body.category || "").toUpperCase();
+    const roundId = req.body.round_id
+      ? String(req.body.round_id)
+      : null;
+
+    if (!categories.includes(category)) {
+      return res.status(400).json({
+        error: "Invalid category",
+        allowedCategories: categories
+      });
+    }
+
+    const result = await pool.query(
+      `INSERT INTO results (category, round_id)
+       VALUES ($1, $2)
+       RETURNING *`,
+      [category, roundId]
+    );
+
+    res.status(201).json({
+      success: true,
+      result: result.rows[0]
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+async function startServer() {
+  try {
+    await initializeDatabase();
+
+    app.listen(PORT, "0.0.0.0", () => {
+      console.log(`Ice Fishing API running on port ${PORT}`);
+    });
+  } catch (error) {
+    console.error("Server startup failed:", error);
+    process.exit(1);
+  }
+}
+
+startServer();
