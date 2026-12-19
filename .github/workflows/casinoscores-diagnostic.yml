@@ -1,6 +1,7 @@
 name: CasinoScores Endpoint Diagnostic
 
-on: workflow_dispatch
+"on":
+workflow_dispatch:
 
 permissions:
 contents: read
@@ -25,7 +26,6 @@ steps:
   - name: Capture CasinoScores API Requests
     run: |
       mkdir -p diagnostic
-
       cat > diagnostic/inspect.cjs <<'NODE'
       const { chromium } = require('playwright');
       const fs = require('fs');
@@ -41,11 +41,7 @@ steps:
         page.on('request', req => {
           const url = req.url();
           if (/api|graphql|spin|round|result|history|casino|evolution/i.test(url)) {
-            requests.push({
-              method: req.method(),
-              url,
-              resourceType: req.resourceType()
-            });
+            requests.push({method:req.method(),url,resourceType:req.resourceType()});
             console.log('REQUEST:', req.method(), url);
           }
         });
@@ -53,49 +49,29 @@ steps:
         page.on('response', async res => {
           const url = res.url();
           const type = res.headers()['content-type'] || '';
-
           if (/api|graphql|spin|round|result|history|casino|evolution/i.test(url) || type.includes('json')) {
             let body = '';
             try { body = await res.text(); } catch {}
-
-            responses.push({
-              url,
-              status: res.status(),
-              contentType: type,
-              body: body.slice(0, 150000)
-            });
-
+            responses.push({url,status:res.status(),contentType:type,body:body.slice(0,150000)});
             console.log('RESPONSE:', res.status(), url);
           }
         });
 
         try {
-          await page.goto(URL, {
-            waitUntil: 'domcontentloaded',
-            timeout: 90000
-          });
-
-          console.log('Page opened:', await page.title());
+          await page.goto(URL,{waitUntil:'domcontentloaded',timeout:90000});
+          console.log('Page opened:',await page.title());
           await page.waitForTimeout(60000);
-
-          const scripts = await page.locator('script[src]')
-            .evaluateAll(nodes => nodes.map(n => n.src));
-
-          fs.writeFileSync('diagnostic/scripts.json', JSON.stringify(scripts, null, 2));
-        } catch (error) {
-          console.log('NAVIGATION ERROR:', error.message);
+          const scripts = await page.locator('script[src]').evaluateAll(nodes => nodes.map(n => n.src));
+          fs.writeFileSync('diagnostic/scripts.json',JSON.stringify(scripts,null,2));
+        } catch(error) {
+          console.log('NAVIGATION ERROR:',error.message);
         }
 
-        fs.writeFileSync('diagnostic/requests.json', JSON.stringify(requests, null, 2));
-        fs.writeFileSync('diagnostic/responses.json', JSON.stringify(responses, null, 2));
-
+        fs.writeFileSync('diagnostic/requests.json',JSON.stringify(requests,null,2));
+        fs.writeFileSync('diagnostic/responses.json',JSON.stringify(responses,null,2));
         await browser.close();
-      })().catch(error => {
-        console.error(error);
-        process.exit(1);
-      });
+      })().catch(error => { console.error(error); process.exit(1); });
       NODE
-
       node diagnostic/inspect.cjs
 
   - name: Upload Diagnostic Results
