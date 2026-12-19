@@ -1,27 +1,24 @@
 const express = require("express");
-const Database = require("better-sqlite3");
-const fs = require("fs");
-const path = require("path");
+const { Pool } = require("pg");
 
 const app = express();
 app.use(express.json({ limit: "1mb" }));
 
 const PORT = process.env.PORT || 3000;
-const DATA_DIR =
-  process.env.DATA_DIR || "/opt/render/project/src/data";
+const DATABASE_URL = process.env.DATABASE_URL;
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
+if (!DATABASE_URL) {
+  console.error("DATABASE_URL environment variable is required.");
+  process.exit(1);
+}
 
-const db = new Database(path.join(DATA_DIR, "results.sqlite"));
-
-db.exec(`
-  CREATE TABLE IF NOT EXISTS results (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    category TEXT NOT NULL,
-    round_id TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )
-`);
+const pool = new Pool({
+  connectionString: DATABASE_URL,
+  ssl: { rejectUnauthorized: false },
+  max: 5,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000
+});
 
 const validCategories = [
   "WHITE_LEAF",
@@ -31,62 +28,53 @@ const validCategories = [
   "HUGE_REDS"
 ];
 
-app.get("/health", (req, res) => {
-  res.json({ status: "ok", service: "icefishingpredictor-server" });
-});
+async function initializeDatabase() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS results (
+      id BIGSERIAL PRIMARY KEY,
+      category TEXT NOT NULL,
+      round_id TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
 
-app.get("/api/latest", (req, res) => {
-  const result = db.prepare(
-    "SELECT * FROM results ORDER BY id DESC LIMIT 1"
-  ).get();
-
-  res.json({ result: result || null });
-});
-
-app.get("/api/results", (req, res) => {
-  const limit = Math.min(
-    Math.max(parseInt(req.query.limit, 10) || 50, 1),
-    200
-  );
-
-  const results = db.prepare(
-    "SELECT * FROM results ORDER BY id DESC LIMIT ?"
-  ).all(limit);
-
-  res.json({ results });
-});
-
-app.get("/api/stats", (req, res) => {
-  const stats = db.prepare(`
-    SELECT category, COUNT(*) AS total
-    FROM results
-    GROUP BY category
-  `).all();
-
-  const total = db.prepare(
-    "SELECT COUNT(*) AS total FROM results"
-  ).get();
-
-  res.json({ total: total.total, stats });
-});
-
-app.post("/api/results", (req, res) => {
-  const { category, round_id } = req.body || {};
-
-  if (!validCategories.includes(category)) {
-    return res.status(400).json({ error: "Invalid category" });
+app.get("/health", async (req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    res.json({
+      status: "ok",
+      database: "connected",
+      service: "icefishingpredictor-server"
+    });
+  } catch (error) {
+    console.error("Health check failed:", error.message);
+    res.status(503).json({
+      status: "error",
+      database: "disconnected"
+    });
   }
-
-  const result = db.prepare(
-    "INSERT INTO results (category, round_id) VALUES (?, ?)"
-  ).run(category, round_id || null);
-
-  res.status(201).json({
-    success: true,
-    id: result.lastInsertRowid
-  });
 });
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Server running on port ${PORT}`);
+app.get("/api/latest", async (req, res) => {
+  try {
+    const result = await pool.query(
+      "SELECT * FROM results ORDER BY id DESC LIMIT 1"
+    );
+
+    res.json({ result: result.rows[0] || null });
+  } catch (error) {
+    console.error("Latest result error:", error.message);
+    res.status(500).json({
+      error: "Could not load latest result"
+    });
+  }
 });
+
+app.get("/api/results", async (req, res) => {
+  try {
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Math.min(Math.max(parsedLimit || 50, 1), 200);
+
+    const result = await pool.query(
+      "
