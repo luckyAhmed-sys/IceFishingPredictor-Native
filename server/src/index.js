@@ -460,7 +460,94 @@ app.post("/api/results", requireDatabase, async (req, res) => {
     res.status(500).json({ success: false, error: "Unable to save result" });
   }
 });
+app.get("/api/history", requireDatabase, async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 500);
+    const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
 
+    const result = await pool.query(
+      `SELECT id, source_round_id, category, outcome, multiplier,
+              bonus, bonus_multiplier, started_at, settled_at
+       FROM game_rounds
+       WHERE source = 'casino_scores'
+       ORDER BY settled_at DESC, id DESC
+       LIMIT $1 OFFSET $2`,
+      [limit, offset]
+    );
+
+    res.json({
+      success: true,
+      count: result.rowCount,
+      limit,
+      offset,
+      data: result.rows
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.get("/api/prediction", requireDatabase, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT category FROM game_rounds
+       WHERE source = 'casino_scores'
+       ORDER BY settled_at DESC, id DESC
+       LIMIT 200`
+    );
+
+    const rows = result.rows;
+    const categories = [
+      "WHITE_LEAF", "GRAY_LEAF", "LIL_BLUES",
+      "BIG_ORANGES", "HUGE_REDS"
+    ];
+
+    const frequency = Object.fromEntries(categories.map(c => [c, 0]));
+    const transitions = Object.fromEntries(
+      categories.map(c => [c, Object.fromEntries(categories.map(n => [n, 0]))])
+    );
+
+    rows.forEach(r => {
+      if (frequency[r.category] !== undefined) frequency[r.category]++;
+    });
+
+    for (let i = 0; i < rows.length - 1; i++) {
+      const from = rows[i + 1].category;
+      const to = rows[i].category;
+      if (transitions[from] && transitions[from][to] !== undefined) {
+        transitions[from][to]++;
+      }
+    }
+
+    const latest = rows[0]?.category || null;
+    const nextCounts = latest ? transitions[latest] : null;
+    const samples = nextCounts
+      ? Object.values(nextCounts).reduce((a, b) => a + b, 0)
+      : 0;
+
+    const ranked = nextCounts
+      ? Object.entries(nextCounts).sort((a, b) => b[1] - a[1])
+      : [];
+
+    const enoughData = rows.length >= 50 && samples >= 10;
+
+    res.json({
+      success: true,
+      sampleSize: rows.length,
+      latestCategory: latest,
+      categoryFrequency: frequency,
+      transitionSamples: samples,
+      nextCategoryCounts: nextCounts,
+      suggestion: enoughData && ranked[0]?.[1] > 0
+        ? ranked[0][0]
+        : null,
+      signal: enoughData ? "experimental" : "insufficient_data",
+      note: "Historical statistical indicator only. No outcome is guaranteed."
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
 app.get("/api/stats", requireDatabase, async (req, res) => {
   try {
     const result = await pool.query(`
