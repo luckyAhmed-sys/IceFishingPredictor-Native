@@ -3,13 +3,18 @@ const { Pool } = require("pg");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const CASINOSCORES_URL =
+  "https://api-cs.casino.org/svc-evolution-game-events/api/icefishing?page=0&size=16&sort=data.settledAt,desc&duration=30&isMatched=false&wheelResults=LilBlues,BigOranges,HugeReds,Leaf1,Leaf2";
+const POLL_INTERVAL_MS = 15000;
 
 app.use(express.json({ limit: "2mb" }));
-
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Ingest-Token");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, X-Ingest-Token"
+  );
   if (req.method === "OPTIONS") return res.sendStatus(204);
   next();
 });
@@ -36,6 +41,16 @@ const pool = process.env.DATABASE_URL
       connectionTimeoutMillis: 10000
     })
   : null;
+
+const collector = {
+  running: false,
+  lastPollAt: null,
+  lastSuccessAt: null,
+  lastFetched: 0,
+  lastInserted: 0,
+  lastDuplicates: 0,
+  lastError: null
+};
 
 async function initializeDatabase() {
   if (!pool) {
@@ -92,66 +107,152 @@ function requireDatabase(req, res, next) {
   next();
 }
 
-function normalizeRound(input) {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+function mapCasinoScoresRecord(record) {
+  const data = record && record.data;
+  const wheel = data && data.result && data.result.wheelResult;
+  if (!data || !wheel || data.status !== "Resolved") return null;
 
-  const rawCategory = String(
-    input.category || input.outcome || input.segment || ""
-  ).trim().toUpperCase().replace(/[^A-Z_]/g, "");
-
-  const category = CATEGORY_ALIASES[rawCategory];
-
-  const sourceRoundId = String(
-    input.roundId || input.round_id || input.id || ""
-  ).trim();
-
-  const settledValue =
-    input.settledAt || input.settled_at || input.timestamp || input.createdAt;
-
-  if (!category || !sourceRoundId || !settledValue) return null;
-
-  const settledDate = new Date(settledValue);
-  if (Number.isNaN(settledDate.getTime())) return null;
-
-  const toNumberOrNull = (value) => {
-    if (value === undefined || value === null || value === "") return null;
-    const number = Number(value);
-    return Number.isFinite(number) ? number : null;
+  const categories = {
+    Leaf1: "WHITE_LEAF",
+    Leaf2: "GRAY_LEAF",
+    LilBlues: "LIL_BLUES",
+    BigOranges: "BIG_ORANGES",
+    HugeReds: "HUGE_REDS"
   };
 
+  const category = categories[wheel.wheelSector];
+  const settledAt = data.settledAt;
+  const sourceRoundId = record.id;
+
+  if (!category || !sourceRoundId || !settledAt ||
+      Number.isNaN(Date.parse(settledAt))) {
+    return null;
+  }
+
   return {
-    sourceRoundId,
+    sourceRoundId: String(sourceRoundId),
     category,
-    outcome: String(input.outcome || input.segment || category).slice(0, 100),
-    multiplier: toNumberOrNull(input.multiplier),
-    payout: toNumberOrNull(input.payout),
-    bonus: Boolean(input.bonus),
-    bonusType: input.bonusType || input.bonus_type
-      ? String(input.bonusType || input.bonus_type).slice(0, 100)
-      : null,
-    bonusMultiplier: toNumberOrNull(
-      input.bonusMultiplier ?? input.bonus_multiplier
-    ),
-    startedAt: input.startedAt || input.started_at || null,
-    settledAt: settledDate.toISOString(),
-    sourcePayload: input
+    outcome: String(wheel.wheelSector),
+    multiplier: wheel.maxMultiplier == null ? null : Number(wheel.maxMultiplier),
+    payout: record.totalAmount == null ? null : Number(record.totalAmount),
+    bonus: wheel.type === "Bonus" || Boolean(wheel.isBonusMultiplierMatched),
+    bonusType: wheel.type || null,
+    bonusMultiplier:
+      wheel.bonusMultiplier == null ? null : Number(wheel.bonusMultiplier),
+    startedAt: data.startedAt || null,
+    settledAt: new Date(settledAt).toISOString(),
+    sourcePayload: record
   };
 }
 
-app.get("/", (req, res) => {
+async function pollCasinoScores() {
+  if (!pool) {
+    collector.lastError = "DATABASE_URL is not configured";
+    return;
+  }
+
+  collector.lastPollAt = new Date().toISOString();
+
+  try {
+    const response = await fetch(CASINOSCORES_URL, {
+      headers: {
+        Accept: "application/json",
+        "User-Agent": "IceFishingPredictor/1.0"
+      },
+      signal: AbortSignal.timeout(15000)
+    });
+
+    if (!response.ok) {
+      throw new Error(`CasinoScores API returned HTTP ${response.status}`);
+    }
+
+    const payload = await response.json();
+    if (!Array.isArray(payload)) {
+      throw new Error("Unexpected CasinoScores response: expected an array");
+    }
+
+    const rounds = payload.map(mapCasinoScoresRecord).filter(Boolean);
+    if (rounds.length === 0) {
+      throw new Error("No valid resolved rounds found in API response");
+    }
+
+    const client = await pool.connect();
+    let inserted = 0;
+    let duplicates = 0;
+
+    try {
+      await client.query("BEGIN");
+
+      for (const round of rounds) {
+        const saved = await client.query(
+          `INSERT INTO game_rounds
+            (source, source_round_id, category, outcome, multiplier, payout,
+             bonus, bonus_type, bonus_multiplier, started_at, settled_at,
+             source_payload)
+           VALUES
+            ('casino_scores', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+           ON CONFLICT (source, source_round_id) DO NOTHING
+           RETURNING id`,
+          [
+            round.sourceRoundId,
+            round.category,
+            round.outcome,
+            round.multiplier,
+            round.payout,
+            round.bonus,
+            round.bonusType,
+            round.bonusMultiplier,
+            round.startedAt,
+            round.settledAt,
+            JSON.stringify(round.sourcePayload)
+          ]
+        );
+
+        if (saved.rowCount) inserted++;
+        else duplicates++;
+      }
+
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    collector.lastSuccessAt = new Date().toISOString();
+    collector.lastFetched = rounds.length;
+    collector.lastInserted = inserted;
+    collector.lastDuplicates = duplicates;
+    collector.lastError = null;
+
+    console.log(
+      `CasinoScores collector: fetched=${rounds.length}, inserted=${inserted}, duplicates=${duplicates}`
+    );
+  } catch (error) {
+    collector.lastError = error.message;
+    console.error("CasinoScores collector error:", error.message);
+  }
+}
+
+function startCollector() {
+  if (!pool || collector.running) return;
+  collector.running = true;
+  console.log(`CasinoScores collector started; interval=${POLL_INTERVAL_MS}ms`);
+  pollCasinoScores();
+  setInterval(pollCasinoScores, POLL_INTERVAL_MS);
+}app.get("/", (req, res) => {
   res.json({
     name: "IceFishingPredictor-Native",
     status: "running",
-    version: "1.1.0",
+    version: "1.2.0",
     databaseConfigured: Boolean(pool),
-    collectorStatus: "awaiting_verified_gamblingcounting_feed",
-    message: "Server is online. No unverified website scraping is running."
+    collectorStatus: collector.running ? "running" : "not_running"
   });
 });
 
 app.get("/health", async (req, res) => {
   let database = "not_configured";
-
   if (pool) {
     try {
       await pool.query("SELECT 1");
@@ -170,10 +271,18 @@ app.get("/health", async (req, res) => {
   });
 });
 
-// Secure GamblingCounting data receiver
+app.get("/api/collector/status", (req, res) => {
+  res.json({
+    success: true,
+    source: "casino_scores",
+    endpoint: "https://api-cs.casino.org/svc-evolution-game-events/api/icefishing",
+    intervalMs: POLL_INTERVAL_MS,
+    ...collector
+  });
+});
+
 app.post("/api/ingest/gamblingcounting", requireDatabase, async (req, res) => {
   const expectedToken = process.env.INGEST_TOKEN;
-
   const suppliedToken =
     req.get("X-Ingest-Token") ||
     (req.get("Authorization") || "").replace(/^Bearer\s+/i, "");
@@ -198,161 +307,128 @@ app.post("/api/ingest/gamblingcounting", requireDatabase, async (req, res) => {
     });
   }
 
-  const normalized = records.map(normalizeRound);
+  const normalized = records.map((input) => {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+
+    const rawCategory = String(
+      input.category || input.outcome || input.segment || ""
+    ).trim().toUpperCase().replace(/[^A-Z_]/g, "");
+    const category = CATEGORY_ALIASES[rawCategory];
+    const sourceRoundId = String(
+      input.roundId || input.round_id || input.id || ""
+    ).trim();
+    const settledValue =
+      input.settledAt || input.settled_at || input.timestamp || input.createdAt;
+    const settledDate = new Date(settledValue);
+
+    if (!category || !sourceRoundId || !settledValue ||
+        Number.isNaN(settledDate.getTime())) return null;
+
+    const numberOrNull = (value) => {
+      if (value === undefined || value === null || value === "") return null;
+      const number = Number(value);
+      return Number.isFinite(number) ? number : null;
+    };
+
+    return {
+      sourceRoundId,
+      category,
+      outcome: String(input.outcome || input.segment || category).slice(0, 100),
+      multiplier: numberOrNull(input.multiplier),
+      payout: numberOrNull(input.payout),
+      bonus: Boolean(input.bonus),
+      bonusType: input.bonusType || input.bonus_type || null,
+      bonusMultiplier: numberOrNull(
+        input.bonusMultiplier ?? input.bonus_multiplier
+      ),
+      startedAt: input.startedAt || input.started_at || null,
+      settledAt: settledDate.toISOString(),
+      sourcePayload: input
+    };
+  });
 
   if (normalized.some((round) => !round)) {
     return res.status(400).json({
       success: false,
-      error: "Invalid record. Each record needs a stable round ID, supported category and valid settledAt timestamp."
+      error: "Invalid record: stable round ID, supported category and valid settledAt are required"
     });
   }
 
   const client = await pool.connect();
-
   try {
     await client.query("BEGIN");
-
     let inserted = 0;
     let duplicates = 0;
 
     for (const round of normalized) {
-      const result = await client.query(
+      const saved = await client.query(
         `INSERT INTO game_rounds
           (source, source_round_id, category, outcome, multiplier, payout,
            bonus, bonus_type, bonus_multiplier, started_at, settled_at,
            source_payload)
          VALUES
-          ('gamblingcounting', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+          ('manual_ingest', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
          ON CONFLICT (source, source_round_id) DO NOTHING
          RETURNING id`,
         [
-          round.sourceRoundId,
-          round.category,
-          round.outcome,
-          round.multiplier,
-          round.payout,
-          round.bonus,
-          round.bonusType,
-          round.bonusMultiplier,
-          round.startedAt,
-          round.settledAt,
-          JSON.stringify(round.sourcePayload)
+          round.sourceRoundId, round.category, round.outcome, round.multiplier,
+          round.payout, round.bonus, round.bonusType, round.bonusMultiplier,
+          round.startedAt, round.settledAt, JSON.stringify(round.sourcePayload)
         ]
       );
-
-      if (result.rowCount) inserted++;
+      if (saved.rowCount) inserted++;
       else duplicates++;
     }
 
     await client.query("COMMIT");
-
-    return res.json({
-      success: true,
-      received: records.length,
-      inserted,
-      duplicates
-    });
-
+    res.json({ success: true, received: records.length, inserted, duplicates });
   } catch (error) {
     await client.query("ROLLBACK");
-
     console.error("Ingestion error:", error.message);
-
-    return res.status(500).json({
-      success: false,
-      error: "Unable to save incoming round records"
-    });
-
+    res.status(500).json({ success: false, error: "Unable to save records" });
   } finally {
     client.release();
   }
-});
-
-// Round history
-app.get("/api/rounds", requireDatabase, async (req, res) => {
+});app.get("/api/rounds", requireDatabase, async (req, res) => {
   try {
-    const limit = Math.min(
-      Math.max(parseInt(req.query.limit, 10) || 50, 1),
-      1000
-    );
-
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 1000);
     const result = await pool.query(
-      `SELECT * FROM game_rounds
-       ORDER BY settled_at DESC, id DESC
-       LIMIT $1`,
+      `SELECT * FROM game_rounds ORDER BY settled_at DESC, id DESC LIMIT $1`,
       [limit]
     );
-
-    res.json({
-      success: true,
-      count: result.rowCount,
-      data: result.rows
-    });
-
+    res.json({ success: true, count: result.rowCount, data: result.rows });
   } catch (error) {
     console.error("Round history error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      error: "Unable to fetch round history"
-    });
+    res.status(500).json({ success: false, error: "Unable to fetch round history" });
   }
 });
 
-// Legacy latest result endpoint
 app.get("/api/latest", requireDatabase, async (req, res) => {
   try {
     const result = await pool.query(
       "SELECT * FROM results ORDER BY created_at DESC, id DESC LIMIT 1"
     );
-
-    res.json({
-      success: true,
-      data: result.rows[0] || null
-    });
-
+    res.json({ success: true, data: result.rows[0] || null });
   } catch (error) {
     console.error("Latest result error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      error: "Unable to fetch latest result"
-    });
+    res.status(500).json({ success: false, error: "Unable to fetch latest result" });
   }
 });
 
-// Legacy results history
 app.get("/api/results", requireDatabase, async (req, res) => {
   try {
-    const limit = Math.min(
-      Math.max(parseInt(req.query.limit, 10) || 50, 1),
-      500
-    );
-
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 500);
     const result = await pool.query(
-      `SELECT * FROM results
-       ORDER BY created_at DESC, id DESC
-       LIMIT $1`,
+      `SELECT * FROM results ORDER BY created_at DESC, id DESC LIMIT $1`,
       [limit]
     );
-
-    res.json({
-      success: true,
-      count: result.rowCount,
-      data: result.rows
-    });
-
+    res.json({ success: true, count: result.rowCount, data: result.rows });
   } catch (error) {
     console.error("Results history error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      error: "Unable to fetch results history"
-    });
+    res.status(500).json({ success: false, error: "Unable to fetch results history" });
   }
 });
 
-// Legacy result saving
 app.post("/api/results", requireDatabase, async (req, res) => {
   try {
     const category = String(
@@ -368,36 +444,23 @@ app.post("/api/results", requireDatabase, async (req, res) => {
     }
 
     const source = String(req.body.source || "manual").slice(0, 50);
-
-    const confidence = Math.min(
-      Math.max(Number(req.body.confidence) || 0, 0),
-      100
-    );
-
+    const confidence = Math.min(Math.max(Number(req.body.confidence) || 0, 0), 100);
     const saved = await pool.query(
       `INSERT INTO results (result, category, source, confidence)
-       VALUES ($1, $1, $2, $3)
-       RETURNING *`,
+       VALUES ($1, $1, $2, $3) RETURNING *`,
       [category, source, confidence]
     );
-
     res.status(201).json({
       success: true,
       message: "Result saved successfully",
       data: saved.rows[0]
     });
-
   } catch (error) {
     console.error("Save result error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      error: "Unable to save result"
-    });
+    res.status(500).json({ success: false, error: "Unable to save result" });
   }
 });
 
-// Statistics from collected game rounds
 app.get("/api/stats", requireDatabase, async (req, res) => {
   try {
     const result = await pool.query(`
@@ -410,33 +473,25 @@ app.get("/api/stats", requireDatabase, async (req, res) => {
         COUNT(*) FILTER (WHERE category = 'HUGE_REDS') AS huge_reds
       FROM game_rounds
     `);
-
     res.json({
       success: true,
       statistics: result.rows[0],
-      source: "gamblingcounting"
+      source: "casino_scores"
     });
-
   } catch (error) {
     console.error("Statistics error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      error: "Unable to calculate statistics"
-    });
+    res.status(500).json({ success: false, error: "Unable to calculate statistics" });
   }
 });
 
 app.use((req, res) => {
-  res.status(404).json({
-    success: false,
-    error: "API endpoint not found"
-  });
+  res.status(404).json({ success: false, error: "API endpoint not found" });
 });
 
 async function startServer() {
   try {
     await initializeDatabase();
+    startCollector();
   } catch (error) {
     console.error("Database initialization warning:", error.message);
   }
