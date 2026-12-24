@@ -1,35 +1,12 @@
-# IceFishingPredictor-Native Server v3.0.0
-
-## Included
-- LynxMetrics Server-Sent Events (SSE) collector (`/stream`) using `LYNX_API_KEY`.
-- CasinoScores 15-second collector retained as fallback/secondary source.
-- PostgreSQL storage with duplicate protection.
-- Source-aware prediction tracking and automatic evaluation.
-- Existing health, rounds, results, history, prediction and stats endpoints.
-
-## Back4App environment variables
-Required:
-- `DATABASE_URL`
-- `INGEST_TOKEN` (only needed for manual ingestion)
-- `LYNX_API_KEY` (LynxMetrics API key; store the key value only)
-
-Do not put API keys in source files, GitHub, screenshots, or chat. If a key has been exposed, revoke/rotate it in the provider dashboard and update the Back4App environment variable.
-
-## Deploy
-Upload the `server` folder contents into the existing repository's `server` directory, preserving:
-- `server/src/index.js`
-- `server/package.json`
-- `server/Dockerfile`
-
-Then redeploy the existing Back4App app. Do not create a new Back4App app.
-
-## Verify after deployment
-1. `/health` should show `server: online`, `database: connected`, and `lynxApiKeyConfigured: true`.
-2. `/api/lynx/status` should show `source: lynx_metrics_sse`, `running: true`, and eventually `connected: true`.
-3. `/api/lynx/history?limit=10` should begin showing settled rounds.
-4. `/api/collector/status` shows the retained CasinoScores fallback collector.
-
-## Notes
-- LynxMetrics SSE is the primary live source. CasinoScores polling is retained as a secondary source.
-- Prediction source switches to LynxMetrics after at least 50 Lynx rounds are stored; before then it uses CasinoScores so prediction history does not go empty during initial collection.
-- Prediction output is an experimental historical-frequency indicator, not a guarantee of future outcomes.
+LAEEQ FIXER AI INDEX UPDATE
+Package contents:
+index.js: complete replacement for server/src/index.js
+README.txt: installation notes
+Important:
+Keep the existing server/src/ai-engine.js in place. This index imports it using: require("./ai-engine")
+Replace only server/src/index.js with this index.js.
+Do not delete ai-engine.js.
+Commit/push the change to GitHub main. Back4App should redeploy from that branch.
+After deployment test: /health /api/lynx/status /api/lynx/history?limit=10 /api/prediction /api/prediction/history?limit=10 /api/prediction/stats
+The prediction route now calls LAEEQ_AI_2.0 only. The old balanced-transition-v2, recency-weighted frequency and transition scoring implementation is removed. The AI engine requires at least 100 valid history records before it emits a prediction signal. It uses the most recent 500 records from Lynx when at least 50 Lynx records exist; otherwise it falls back to CasinoScores.
+This file is prepared from the current server layout reviewed in this conversation. It has not yet been deployed or live-tested on Back4App.
