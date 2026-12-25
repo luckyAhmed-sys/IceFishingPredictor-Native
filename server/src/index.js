@@ -843,6 +843,95 @@ app.get("/api/lynx/status", (req, res) => {
 });
 
 // ==========================================
+// LYNXMETRICS PUBLIC PAGE - READ ONLY TEST
+// ==========================================
+
+let lastLynxProbeAt = 0;
+
+app.get("/api/lynx/test", async (req, res) => {
+  const now = Date.now();
+
+  // Prevent repeated requests
+  if (now - lastLynxProbeAt < 30000) {
+    return res.status(429).json({
+      success: false,
+      error: "Please wait 30 seconds before testing again."
+    });
+  }
+
+  lastLynxProbeAt = now;
+
+  const pageUrl =
+    "https://lynxmetrics.com/en/live/ice-fishing";
+
+  const startedAt = Date.now();
+
+  try {
+    const response = await fetch(pageUrl, {
+      method: "GET",
+      headers: {
+        "Accept": "text/html,application/xhtml+xml",
+        "User-Agent": "Mozilla/5.0 IceFishingPredictor/4.1"
+      },
+      signal: AbortSignal.timeout(15000)
+    });
+
+    const html = await response.text();
+
+    const cleanText = html
+      .replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, " ")
+      .replace(/<style\\b[^>]*>[\\s\\S]*?<\\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/\\s+/g, " ")
+      .trim();
+
+    const titleMatch = html.match(
+      /<title[^>]*>([\\s\\S]*?)<\\/title>/i
+    );
+
+    const tableRows =
+      html.match(/<tr\\b[^>]*>[\\s\\S]*?<\\/tr>/gi) || [];
+
+    res.json({
+      success: response.ok,
+      httpStatus: response.status,
+      statusText: response.statusText,
+      contentType: response.headers.get("content-type"),
+      elapsedMs: Date.now() - startedAt,
+      htmlBytes: Buffer.byteLength(html, "utf8"),
+
+      title: titleMatch
+        ? titleMatch[1].replace(/\\s+/g, " ").trim()
+        : null,
+
+      checks: {
+        latestRounds:
+          cleanText.includes("Latest Ice Fishing rounds"),
+
+        leaf1: cleanText.includes("Leaf 1"),
+        leaf2: cleanText.includes("Leaf 2"),
+        lilBlues: cleanText.includes("Lil Blues"),
+        bigOranges: cleanText.includes("Big Oranges"),
+        hugeReds: cleanText.includes("Huge Reds")
+      },
+
+      htmlTableRowCount: tableRows.length,
+
+      visibleTextSample: cleanText.slice(0, 5000)
+    });
+
+  } catch (error) {
+    res.status(502).json({
+      success: false,
+      error: error.message,
+      elapsedMs: Date.now() - startedAt
+    });
+  }
+});
+
+// ==========================================
 // ROUND HISTORY
 // ==========================================
 
