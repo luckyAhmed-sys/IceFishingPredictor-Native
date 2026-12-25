@@ -879,32 +879,24 @@ app.get("/api/lynx/test", async (req, res) => {
     const html = await response.text();
 
     const cleanText = html
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-      .replace(/\s+/g, " ")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&amp;/g, "&")
-      .replace(/\\s+/g, " ")
-      .trim();
+.replace(/<script\b[^>]>[\s\S]?</script>/gi, " ")
+.replace(/<style\b[^>]>[\s\S]?</style>/gi, " ")
+.replace(/\s+/g, " ")
+.replace(/ /g, " ")
+.replace(/&/g, "&")
+.trim();
 
-    const titleMatch = html.match(
-      /<title[^>]*>([\\s\\S]*?)<\\/title>/i
-    );
+const titleMatch = html.match(
+/<title[^>]>([\s\S]?)</title>/i
+);
 
-    const tableRows =
-      html.match(/<tr\\b[^>]*>[\\s\\S]*?<\\/tr>/gi) || [];
+const tableRows =
+html.match(/<tr\b[^>]>[\s\S]?</tr>/gi) || [];
 
-    res.json({
-      success: response.ok,
-      httpStatus: response.status,
-      statusText: response.statusText,
-      contentType: response.headers.get("content-type"),
-      elapsedMs: Date.now() - startedAt,
-      htmlBytes: Buffer.byteLength(html, "utf8"),
-
-      title: titleMatch
-        ? titleMatch[1].replace(/\\s+/g, " ").trim()
-        : null,
+// Title:
+title: titleMatch
+? titleMatch[1].replace(/\s+/g, " ").trim()
+: null,
 
       checks: {
         latestRounds:
