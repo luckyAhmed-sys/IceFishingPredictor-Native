@@ -870,7 +870,7 @@ app.get("/api/lynx/test", async (req, res) => {
     const response = await fetch(pageUrl, {
       method: "GET",
       headers: {
-        "Accept": "text/html,application/xhtml+xml",
+        Accept: "text/html,application/xhtml+xml",
         "User-Agent": "Mozilla/5.0 IceFishingPredictor/4.1"
       },
       signal: AbortSignal.timeout(15000)
@@ -879,24 +879,39 @@ app.get("/api/lynx/test", async (req, res) => {
     const html = await response.text();
 
     const cleanText = html
-.replace(/<script\b[^>]>[\s\S]?</script>/gi, " ")
-.replace(/<style\b[^>]>[\s\S]?</style>/gi, " ")
-.replace(/\s+/g, " ")
-.replace(/ /g, " ")
-.replace(/&/g, "&")
-.trim();
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .trim();
 
-const titleMatch = html.match(
-/<title[^>]>([\s\S]?)</title>/i
-);
+    const titleMatch = html.match(
+      /<title[^>]*>([\s\S]*?)<\/title>/i
+    );
 
-const tableRows =
-html.match(/<tr\b[^>]>[\s\S]?</tr>/gi) || [];
+    const tableRows =
+      html.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi) || [];
 
-// Title:
-title: titleMatch
-? titleMatch[1].replace(/\s+/g, " ").trim()
-: null,
+    res.status(response.ok ? 200 : 502).json({
+      success: response.ok,
+
+      httpStatus: response.status,
+      statusText: response.statusText,
+
+      contentType:
+        response.headers.get("content-type"),
+
+      responseSizeBytes:
+        Buffer.byteLength(html, "utf8"),
+
+      elapsedMs:
+        Date.now() - startedAt,
+
+      title: titleMatch
+        ? titleMatch[1].replace(/\s+/g, " ").trim()
+        : null,
 
       checks: {
         latestRounds:
@@ -922,6 +937,7 @@ title: titleMatch
     });
   }
 });
+
 
 // ==========================================
 // ROUND HISTORY
